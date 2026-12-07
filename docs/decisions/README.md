@@ -178,3 +178,4 @@ What becomes easier/harder?
 
 - [ADR-129: Per-question belief evaluation diagnostics](ADR-129-belief-evaluation-diagnostics.md) — Observed choices remain outside accepted relations and retain immutable source bindings.
 - [ADR-130: V1 proposal review replay into Beliefs V2](ADR-130-belief-v1-review-replay.md) — Bounded, idempotent V2 review of legacy proposals without importing warrant or lifecycle.
+- [ADR-131: Dream Exploration Ecology, Frame Novelty Gating, and Topic Closure Lifecycle](ADR-131-dream-exploration-and-topic-closure.md) — Stagnation cursor, tension-weighted action rotation, non-dream & corpus seed sampling, persisted frame novelty gate, `dream:closed` terminal diffraction, metabolic inertness, and daily summary attribution.

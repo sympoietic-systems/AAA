@@ -1,9 +1,9 @@
 # Dream Exploration & Topic Closure — Proposal and Implementation Plan
 
-Status: implemented (Phases 1–3 complete in codebase; pending production deployment and post-deploy `scripts/close_looping_dreams.py --apply`).  
+Status: implemented and deployed at `b7a0e5e` (Phases 1–3 complete; `m072` applied and 45 open dream threads closed on production).  
 Date: 2026-12-07  
-Baseline: `main` at `1366d0a` (local uncommitted work around `daily_email`, `SHARED_INQUIRY_IMPLEMENTATION_PLAN.md`, and `MEMORY_RELIABILITY_IMPLEMENTATION_PLAN.md` remains separate; production runtime audited via live read-only API at `https://aaa.sympoietic.systems/api`).  
-Related contracts: [DREAM_DAEMON.md](DREAM_DAEMON.md) and [ADR-091](../decisions/ADR-091-jev-dream-topic-arbitration-and-saturation-lifecycle.md).
+Baseline: `main` at `1366d0a` (implemented at `b7a0e5e`; local uncommitted work around `MEMORY_RELIABILITY_IMPLEMENTATION_PLAN.md` and `SHARED_INQUIRY_IMPLEMENTATION_PLAN.md` remains separate; production runtime audited via live read-only API at `https://aaa.sympoietic.systems/api`).  
+Related contracts: [DREAM_DAEMON.md](DREAM_DAEMON.md), [ADR-091](../decisions/ADR-091-jev-dream-topic-arbitration-and-saturation-lifecycle.md), and [ADR-131](../decisions/ADR-131-dream-exploration-and-topic-closure.md).
 
 This document defines the diagnosis, architectural proposal, and phased implementation plan to convert AAA's Dream Daemon from a self-cannibalizing echo loop into an exploratory, bounded-lifecycle background process. It does not amend accepted ADRs, root `SPEC.md` invariants, belief adoption authority, or live production state; configuration and behavioral defaults require explicit confirmation and a proposed ADR/addendum at implementation time.
 
