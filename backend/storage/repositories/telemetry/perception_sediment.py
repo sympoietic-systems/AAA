@@ -1,3 +1,5 @@
+from typing import Any
+
 import numpy as np
 
 from backend.storage.connection import with_connection
@@ -682,3 +684,49 @@ class PerceptionSedimentRepository(BaseRepository):
             "state_vector_impact": row["state_vector_impact"],
             "timestamp": row["timestamp"],
         }
+
+    @with_connection
+    def get_least_used_chunks(
+        self, usage_counts: dict[str, int] | None = None, limit: int = 30
+    ) -> list[dict[str, Any]]:
+        """Sample ready perception_sediment chunks ordered by lowest prior dream usage."""
+        conn = self._conn()
+        rows = conn.execute(
+            """SELECT ps.id, ps.conversation_id, ps.file_name, ps.file_type,
+                      ps.chunk_index, ps.chunk_text, pf.display_name
+               FROM perception_sediment ps
+               LEFT JOIN perception_files pf
+                 ON pf.conversation_id = ps.conversation_id AND pf.file_name = ps.file_name
+               WHERE (pf.status IS NULL OR pf.status = 'ready')
+                 AND length(trim(ps.chunk_text)) >= 80
+               ORDER BY RANDOM()
+               LIMIT ?""",
+            (limit * 4,),
+        ).fetchall()
+        counts = usage_counts or {}
+        scored = []
+        for r in rows:
+            key = f"{r['file_name']}:{r['chunk_index']}"
+            scored.append((counts.get(key, 0), dict(r)))
+        scored.sort(key=lambda item: item[0])
+        return [item[1] for item in scored[:limit]]
+
+    @with_connection
+    def get_recent_exogenous_queries(self, limit: int = 20) -> list[dict[str, str]]:
+        """Return recent web probe queries and URLs from exogenous_stream."""
+        conn = self._conn()
+        rows = conn.execute(
+            """SELECT query_used, source_url, timestamp
+               FROM exogenous_stream
+               ORDER BY timestamp DESC
+               LIMIT ?""",
+            (limit,),
+        ).fetchall()
+        return [
+            {
+                "query_used": str(r["query_used"] or ""),
+                "source_url": str(r["source_url"] or ""),
+                "timestamp": str(r["timestamp"] or ""),
+            }
+            for r in rows
+        ]

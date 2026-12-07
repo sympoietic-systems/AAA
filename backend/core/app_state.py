@@ -30,6 +30,8 @@ class AppState:
     commitment_repo: Any = None
     expertise_repo: Any = None
     daily_summary_repo: Any = None
+    dream_log_repo: Any = None
+    dream_closure_repo: Any = None
     research_step_repo: Any = None
     research_step_result_repo: Any = None
     research_plan_repo: Any = None

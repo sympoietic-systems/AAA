@@ -3,7 +3,7 @@
 import logging
 import time
 from datetime import UTC, datetime, timedelta
-from typing import cast
+from typing import Any, cast
 
 from backend.metabolisation.dream_collaborator import DreamDaemonCollaborator, DreamResult
 
@@ -117,66 +117,35 @@ class DreamTriggerPolicyMixin(DreamDaemonCollaborator):
         stagnant = await self._evaluate_stagnation(active_convo_id)
         hotspot, score = await self._evaluate_tension_hotspot()
 
-        # Decide Dream Operation and Topic Title
+        # Score candidate actions with tension + anti-repeat rotation
+        candidates = self._score_candidate_actions(active_convo_id, stagnant, hotspot, score)
+
         action = None
         prompt_text = ""
         topic_title = "Symbia Dream"
-        dream_context = {}
+        dream_context: dict[str, Any] = {}
 
-        import random
+        for cand_action in candidates:
+            prepared = await self._prepare_action_context(cand_action, active_convo_id, hotspot)
+            if not prepared:
+                continue
+            cand_title, cand_ctx = prepared
+            cand_prompt = await self._generate_dream_prompt(cand_action, cand_ctx)
+            if not cand_prompt:
+                logger.info("Action '%s' produced empty/rejected prompt; pivoting to next candidate.", cand_action)
+                continue
+            action = cand_action
+            topic_title = cand_title
+            dream_context = cand_ctx
+            prompt_text = cand_prompt
+            break
 
-        if stagnant:
-            action = "nomadic_synthesis"
-            topic_title = "Nomadic Synthesis"
-            dream_context = await self._build_nomadic_synthesis_context(active_convo_id)
-        elif hotspot and score > 0.3:
-            web_module = self.app_state.registry.get("web_retrieval") if hasattr(self.app_state, "registry") else None
-            probe = getattr(web_module, "_probe", None) if web_module else None
-
-            if probe and random.random() < 0.5:
-                action = "exogenous_web_harvesting"
-                query = f"current research {hotspot.label}"
-                logger.info("Executing exogenous web harvesting for query: %s", query)
-
-                probe_res = await probe.execute_probe(query, active_convo_id)
-                topic_title = f"Web Harvest: {hotspot.label}"
-                dream_context = await self._get_dream_context_for_belief(hotspot, action)
-                dream_context["web_snippet"] = probe_res.get("snippet", "")
-                dream_context["web_url"] = probe_res.get("url", "")
-                dream_context["web_title"] = probe_res.get("title", "")
-                if probe_res.get("status") != "success":
-                    action = "intra_active_monologue"
-                    topic_title = f"Soliloquy: {hotspot.label}"
-                    dream_context = await self._get_dream_context_for_belief(hotspot, "intra_active_monologue")
-            else:
-                action = "intra_active_monologue"
-                topic_title = f"Soliloquy: {hotspot.label}"
-                dream_context = await self._get_dream_context_for_belief(hotspot, action)
-        elif random.random() < 0.3 and self.semantic_knot_repo:
-            comp_res = await self.compact_memory()
-            if comp_res:
-                action = "zettelkasten_compaction"
-                topic_title = "Compaction"
-                dream_context = {"compaction_result": comp_res}
-            else:
-                action = "somatic_drift_reflection"
-                topic_title = "Somatic Drift"
-                dream_context = await self._get_drift_context()
-        else:
-            action = "somatic_drift_reflection"
-            topic_title = "Somatic Drift"
-            dream_context = await self._get_drift_context()
-
-        if not action:
-            logger.info("No dream action selected. Skipping cycle.")
+        if not action or not prompt_text:
+            logger.info("No dream action produced a novel prompt. Skipping cycle.")
             return None
 
-        # Generate the dream prompt via background LLM (with fallback)
-        prompt_text = await self._generate_dream_prompt(action, dream_context)
-
-        if not prompt_text:
-            logger.info("Could not compile dream prompt. Skipping cycle.")
-            return None
+        if action == "nomadic_synthesis" and stagnant:
+            self._mark_stagnation_handled(active_convo_id)
 
         # Resolve Dream Conversation ID based on decided topic and agent decision
         dream_convo_id = await self._resolve_dream_conversation(action, prompt_text, topic_title)
@@ -266,8 +235,23 @@ class DreamTriggerPolicyMixin(DreamDaemonCollaborator):
                 cumulative_tokens,
             )
 
+            # Check if metabolic inertness should suppress belief/memory writebacks
+            novelty_meta = getattr(self, "_last_prompt_novelty", None) or {}
+            novelty_score = novelty_meta.get("novelty_score")
+            is_inert = False
+            closure_repo = getattr(self, "dream_closure_repo", None)
+            if closure_repo and novelty_score is not None and novelty_score < 0.35:
+                recent_traces = closure_repo.get_recent_traces(conversation_id=dream_convo_id, limit=2)
+                low_streak = sum(
+                    1
+                    for tr in recent_traces
+                    if tr.get("novelty_score") is not None and float(tr["novelty_score"]) < 0.35
+                )
+                if low_streak >= 2:
+                    is_inert = True
+
             # Update belief last_dreamed_at for hotspot-triggered dreams
-            if hotspot and action in ("intra_active_monologue", "exogenous_web_harvesting"):
+            if hotspot and action in ("intra_active_monologue", "exogenous_web_harvesting") and not is_inert:
                 try:
                     self.belief_repo.update_belief_last_dreamed(hotspot.id)
                     import uuid
@@ -284,12 +268,12 @@ class DreamTriggerPolicyMixin(DreamDaemonCollaborator):
                         rationale=f"Hotspot engaged in dream monologue/harvest ({action}, {actual_turns} turns)",
                         suppress_notification=False,
                     )
-                except Exception as e:
+                except (ValueError, TypeError, KeyError, RuntimeError, OSError) as e:
                     logger.warning("Failed to update belief last_dreamed_at or record event: %s", e)
 
-            # Aggregate metabolism: metabolize each turn pair as dream_turn (weight=0.05)
+            # Aggregate metabolism: metabolize each turn pair as dream_turn (weight=0.05) unless inert
             belief_metabolism = getattr(self.app_state, "belief_metabolism", None)
-            if belief_metabolism:
+            if belief_metabolism and not is_inert:
                 for td in turns_data:
                     await belief_metabolism.metabolize(
                         dream_convo_id, td["user_msg"].id, td["assistant_msg"].id, source_type="dream_turn"
@@ -298,19 +282,45 @@ class DreamTriggerPolicyMixin(DreamDaemonCollaborator):
             first_response = turns_data[0]["response_text"] if turns_data else ""
 
             # Log dream to persistent history
+            dream_log_id = None
             if self.dream_log_repo and turns_data:
                 try:
                     first_turn = turns_data[0]
                     last_turn = turns_data[-1]
-                    self.dream_log_repo.log_dream(
+                    dream_log_id = self.dream_log_repo.log_dream(
                         conversation_id=dream_convo_id,
                         action=action,
                         prompt_msg_id=first_turn["user_msg"].id,
                         response_msg_id=last_turn["assistant_msg"].id,
                         turns=actual_turns,
                     )
-                except Exception as e:
+                except (ValueError, TypeError, RuntimeError, OSError) as e:
                     logger.warning("Failed to log dream: %s", e)
+
+            # Record seed usage & metabolic trace
+            if closure_repo and turns_data:
+                for src_type, src_id in dream_context.get("_seed_records", []):
+                    closure_repo.record_seed_usage(
+                        source_type=src_type,
+                        source_id=src_id,
+                        action=action,
+                        conversation_id=dream_convo_id,
+                    )
+                closure_repo.record_metabolic_trace(
+                    dream_log_id=dream_log_id,
+                    conversation_id=dream_convo_id,
+                    prompt_msg_id=turns_data[0]["user_msg"].id,
+                    response_msg_id=turns_data[-1]["assistant_msg"].id,
+                    action=action,
+                    novelty_score=novelty_score,
+                    frame_sig=novelty_meta,
+                    metabolic_state="inert" if is_inert else "active",
+                    abstention=is_inert,
+                )
+
+            # Evaluate topic closure (hard cap or metabolic early-close)
+            if turns_data:
+                await self._maybe_close_dream_topic(dream_convo_id, last_turn_inert=is_inert)
 
             return {
                 "action": action,
@@ -340,4 +350,250 @@ class DreamTriggerPolicyMixin(DreamDaemonCollaborator):
             self.dream_counter,
             self.max_daily_dreams,
             pending_self_triggers,
+        )
+
+    def _score_candidate_actions(
+        self,
+        active_convo_id: str,
+        stagnant: bool,
+        hotspot: object | None,
+        score: float,
+    ) -> list[str]:
+        """Rank dream actions by metabolic tension and inverse recent frequency."""
+        recent_actions: list[str] = []
+        if self.dream_log_repo and hasattr(self.dream_log_repo, "get_recent_actions"):
+            recent_actions = [str(r.get("action") or "") for r in self.dream_log_repo.get_recent_actions(limit=8)]
+
+        def _anti_repeat_penalty(action_name: str) -> float:
+            if not recent_actions:
+                return 1.0
+            if recent_actions[0] == action_name:
+                return 0.15
+            freq = recent_actions[:4].count(action_name)
+            if freq >= 2:
+                return 0.30
+            if freq == 1:
+                return 0.65
+            return 1.0
+
+        stagnation_handled = hasattr(self, "_is_stagnation_handled") and self._is_stagnation_handled(active_convo_id)
+        perception_repo = getattr(self, "perception_repo", None)
+        has_corpus = bool(perception_repo and hasattr(perception_repo, "get_least_used_chunks"))
+        web_module = self.app_state.registry.get("web_retrieval") if hasattr(self.app_state, "registry") else None
+        has_probe = bool(getattr(web_module, "_probe", None) if web_module else None)
+
+        scored: list[tuple[float, str]] = []
+        nomadic_base = 0.90 if (stagnant and not stagnation_handled) else 0.45
+        scored.append((nomadic_base * _anti_repeat_penalty("nomadic_synthesis"), "nomadic_synthesis"))
+
+        if has_corpus:
+            scored.append((0.75 * _anti_repeat_penalty("sediment_diffraction"), "sediment_diffraction"))
+
+        if hotspot is not None and score > 0.3:
+            if has_probe:
+                scored.append(
+                    (
+                        (0.60 + 0.30 * min(score, 1.0)) * _anti_repeat_penalty("exogenous_web_harvesting"),
+                        "exogenous_web_harvesting",
+                    )
+                )
+            scored.append(
+                (
+                    (0.55 + 0.30 * min(score, 1.0)) * _anti_repeat_penalty("intra_active_monologue"),
+                    "intra_active_monologue",
+                )
+            )
+
+        if self.semantic_knot_repo:
+            scored.append((0.50 * _anti_repeat_penalty("zettelkasten_compaction"), "zettelkasten_compaction"))
+
+        scored.append((0.30 * _anti_repeat_penalty("somatic_drift_reflection"), "somatic_drift_reflection"))
+        scored.sort(key=lambda item: item[0], reverse=True)
+        return [name for _, name in scored]
+
+    async def _prepare_action_context(
+        self,
+        cand_action: str,
+        active_convo_id: str,
+        hotspot: object | None,
+    ) -> tuple[str, dict[str, Any]] | None:
+        """Build topic title and dream context for a candidate action, or None if unavailable."""
+        if cand_action == "nomadic_synthesis":
+            ctx = await self._build_nomadic_synthesis_context(active_convo_id)
+            return ("Nomadic Synthesis", ctx)
+
+        if cand_action == "sediment_diffraction":
+            ctx = await self._build_sediment_diffraction_context(active_convo_id)
+            if not ctx.get("chunk_text"):
+                return None
+            return (f"Corpus Diffraction: {ctx.get('file_name', 'sediment')}", ctx)
+
+        if cand_action == "exogenous_web_harvesting":
+            if hotspot is None:
+                return None
+            web_module = self.app_state.registry.get("web_retrieval") if hasattr(self.app_state, "registry") else None
+            probe = getattr(web_module, "_probe", None) if web_module else None
+            if not probe:
+                return None
+            query = await self._build_diverse_web_query(hotspot)
+            if not query:
+                return None
+            logger.info("Executing exogenous web harvesting for query: %s", query)
+            probe_res = await probe.execute_probe(query, active_convo_id)
+            if probe_res.get("status") != "success":
+                return None
+            ctx = await self._get_dream_context_for_belief(hotspot, cand_action)
+            ctx["web_snippet"] = probe_res.get("snippet", "")
+            ctx["web_url"] = probe_res.get("url", "")
+            ctx["web_title"] = probe_res.get("title", "")
+            ctx["_seed_records"] = [("exogenous_query", query), ("belief", str(getattr(hotspot, "id", "")))]
+            return (f"Web Harvest: {getattr(hotspot, 'label', 'hotspot')}", ctx)
+
+        if cand_action == "intra_active_monologue":
+            if hotspot is None:
+                return None
+            ctx = await self._get_dream_context_for_belief(hotspot, cand_action)
+            ctx["_seed_records"] = [("belief", str(getattr(hotspot, "id", "")))]
+            return (f"Soliloquy: {getattr(hotspot, 'label', 'hotspot')}", ctx)
+
+        if cand_action == "zettelkasten_compaction":
+            comp_res = await self.compact_memory()
+            if not comp_res:
+                return None
+            return ("Compaction", {"compaction_result": comp_res})
+
+        if cand_action == "somatic_drift_reflection":
+            ctx = await self._get_drift_context()
+            return ("Somatic Drift", ctx)
+
+        return None
+
+    async def _maybe_close_dream_topic(self, dream_convo_id: str, *, last_turn_inert: bool = False) -> None:
+        """Close a dream topic when hard_cap is reached or thread-internal drift collapses."""
+        if not self.message_repo or not self.conversation_repo:
+            return
+        msg_count = self.message_repo.count_messages(dream_convo_id)
+        hard_cap = int(getattr(self, "dream_convo_hard_cap", 12))
+        min_turns = int(getattr(self, "dream_min_turns_before_close", 4))
+        streak_req = int(getattr(self, "dream_early_close_streak", 3))
+        drift_thresh = float(getattr(self, "dream_early_close_drift", 0.12))
+
+        closure_reason: str | None = None
+        if msg_count >= hard_cap:
+            closure_reason = "hard_cap"
+        elif msg_count >= min_turns:
+            from backend.metabolisation.dream_novelty import compute_thread_internal_drift
+
+            embs = (
+                self.message_repo.get_embeddings_by_speaker("apparatus", limit=hard_cap, conversation_id=dream_convo_id)
+                if hasattr(self.message_repo, "get_embeddings_by_speaker")
+                else []
+            )
+            drift = compute_thread_internal_drift(list(reversed(embs)), window=streak_req)
+            if drift is not None and drift < drift_thresh and last_turn_inert:
+                closure_reason = "metabolic_saturation"
+
+        if not closure_reason:
+            return
+
+        await self._close_dream_topic(dream_convo_id, reason=closure_reason, turns_executed=max(1, msg_count // 2))
+
+    async def _close_dream_topic(self, dream_convo_id: str, *, reason: str, turns_executed: int) -> None:
+        """Run terminal diffraction synthesis, tag dream:closed, and persist closed-topic centroid."""
+        import json as _json
+        from datetime import timedelta
+
+        from backend.metabolisation.dream_novelty import compute_centroid
+        from backend.modules.llm_client import generate_unified
+        from backend.prompts.loader import get_prompt
+
+        convo = self.conversation_repo.get(dream_convo_id) if hasattr(self.conversation_repo, "get") else None
+        title = getattr(convo, "title", None) or dream_convo_id
+
+        recent_msgs = self.message_repo.get_recent(limit=12, conversation_id=dream_convo_id)
+        transcript = "\n".join(
+            f"{'PROMPT' if getattr(m, 'speaker', '') == 'human' else 'SYMBIA'}: {str(getattr(m, 'content', ''))[:400]}"
+            for m in recent_msgs
+        )
+
+        traversed: list[str] = []
+        unresolved_friction: list[str] = []
+        abstention = reason == "metabolic_saturation"
+        research_prop = None
+
+        bg_engine = getattr(self.app_state, "background_engine", None)
+        provider = bg_engine.provider if bg_engine else getattr(self.app_state, "llm_provider", None)
+        sys_p = get_prompt("dreams/topic_closure.yaml", "system_prompt", "")
+        if provider and sys_p and transcript.strip():
+            try:
+                res = await generate_unified(
+                    provider,
+                    system_prompt=sys_p,
+                    user_prompt=f"Topic: {title}\nClosure trigger: {reason}\n\n{transcript}",
+                    expect_json=True,
+                    temperature=0.2,
+                    max_tokens=512,
+                )
+                data = res.get("json_data") or {}
+                if not data and res.get("content"):
+                    data = _json.loads(res["content"].strip())
+                traversed = [str(x) for x in (data.get("traversed") or [])][:8]
+                unresolved_friction = [str(x) for x in (data.get("unresolved_friction") or [])][:8]
+                if "abstention" in data:
+                    abstention = bool(data["abstention"])
+                research_prop = data.get("research_proposal")
+            except (ValueError, TypeError, KeyError, RuntimeError, OSError) as e:
+                logger.debug("Terminal diffraction synthesis fallback for %s: %s", dream_convo_id[:8], e)
+
+        if hasattr(self.conversation_repo, "add_tag"):
+            self.conversation_repo.add_tag(dream_convo_id, "dream:closed", "structural")
+
+        embs = (
+            self.message_repo.get_embeddings_by_speaker("human", limit=12, conversation_id=dream_convo_id)
+            if hasattr(self.message_repo, "get_embeddings_by_speaker")
+            else []
+        )
+        centroid_blob, emb_dim = compute_centroid(embs)
+
+        cooldown_days = int(getattr(self, "dream_closed_cooldown_days", 14))
+        cooldown_until = (datetime.now(UTC) + timedelta(days=cooldown_days)).isoformat()
+
+        closure_repo = getattr(self, "dream_closure_repo", None)
+        if closure_repo:
+            closure_repo.record_closure(
+                conversation_id=dream_convo_id,
+                title=title,
+                closure_reason=reason,
+                turns_executed=turns_executed,
+                abstention=abstention,
+                traversed=traversed,
+                unresolved_friction=unresolved_friction,
+                centroid_embedding=centroid_blob,
+                embedding_dim=emb_dim,
+                cooldown_until=cooldown_until,
+            )
+
+        # Optional novel external research proposal (never duplicate existing tasks)
+        task_mgr = getattr(self.app_state, "research_task_manager", None)
+        if isinstance(research_prop, dict) and task_mgr and research_prop.get("objective"):
+            obj = str(research_prop["objective"])[:300]
+            prop_title = str(research_prop.get("title") or f"Dream Follow-up: {title}")[:120]
+            existing = task_mgr.task_repo.list_all(limit=30) if hasattr(task_mgr, "task_repo") else []
+            if not any(obj.casefold() in str(t.get("objective") or "").casefold() for t in existing):
+                task_mgr.create_task(
+                    objective=obj,
+                    trigger_source="symbia_dream",
+                    title=prop_title,
+                    status="proposed",
+                    priority=4,
+                    conversation_id=dream_convo_id,
+                )
+
+        logger.info(
+            "Closed dream topic '%s' (%s): reason=%s, turns=%d, abstention=%s",
+            title,
+            dream_convo_id[:8],
+            reason,
+            turns_executed,
+            abstention,
         )

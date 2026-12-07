@@ -1,4 +1,5 @@
 from backend.storage.repositories.cognitive.belief import BeliefRepository
+from backend.storage.repositories.cognitive.dream_closure import DreamClosureRepository
 from backend.storage.repositories.cognitive.dream_log import DreamLogRepository
 from backend.storage.repositories.cognitive.memory_node import MemoryNodeRepository
 from backend.storage.repositories.cognitive.refusal import RefusalRepository
@@ -43,6 +44,7 @@ __all__ = [
     "SemanticKnotRepository",
     "SkillRepository",
     "DreamLogRepository",
+    "DreamClosureRepository",
     "ResearchTaskRepository",
     "ResearchBranchRepository",
     "ScrapedAssetRepository",

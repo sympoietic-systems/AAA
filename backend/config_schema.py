@@ -160,6 +160,12 @@ ENV_OVERRIDES: list[EnvOverride] = [
     EnvOverride("AAA_DAEMON_SHORT_WINDOW_HOURS", "daemon", "short_window_hours", _parse_int),
     EnvOverride("AAA_DAEMON_SHORT_WINDOW_MAX", "daemon", "short_window_max", _parse_int),
     EnvOverride("AAA_DAEMON_DRIFT_COEFFICIENT", "daemon", "drift_coefficient", _parse_float),
+    EnvOverride("AAA_DAEMON_BELIEF_DREAM_COOLDOWN_MINUTES", "daemon", "belief_dream_cooldown_minutes", _parse_int),
+    EnvOverride("AAA_DAEMON_DREAM_CONVO_SOFT_CAP", "daemon", "dream_convo_soft_cap", _parse_int),
+    EnvOverride("AAA_DAEMON_DREAM_CONVO_HARD_CAP", "daemon", "dream_convo_hard_cap", _parse_int),
+    EnvOverride("AAA_DAEMON_DREAM_CONVO_DIVERSITY_WINDOW", "daemon", "dream_convo_diversity_window", _parse_int),
+    EnvOverride("AAA_DAEMON_DREAM_CONVO_MAX_RECENT_REPEATS", "daemon", "dream_convo_max_recent_repeats", _parse_int),
+    EnvOverride("AAA_DAEMON_STAGNATION_COOLDOWN_HOURS", "daemon", "stagnation_action_cooldown_hours", _parse_int),
     # ── Research tasks ──
     EnvOverride("AAA_RESEARCH_MANUAL_MODE", "research_tasks", "manual_mode", _parse_bool),
     EnvOverride("AAA_RESEARCH_MAX_QUERIES", "research_orchestrator", "max_queries", _parse_int),

@@ -353,21 +353,24 @@ class DreamExecutorMixin:
         import contextlib
 
         daemon_cfg = getattr(self, "config", {}).get("daemon", {}) if hasattr(self, "config") else {}
-        soft_cap = daemon_cfg.get("dream_convo_soft_cap", 24)
-        hard_cap = daemon_cfg.get("dream_convo_hard_cap", 36)
+        soft_cap = daemon_cfg.get("dream_convo_soft_cap", getattr(self, "dream_convo_soft_cap", 8))
+        hard_cap = daemon_cfg.get("dream_convo_hard_cap", getattr(self, "dream_convo_hard_cap", 12))
         div_window = daemon_cfg.get("dream_convo_diversity_window", 4)
         max_repeats = daemon_cfg.get("dream_convo_max_recent_repeats", 2)
 
         # 1. Gather recent dream conversation history for diversity prior
         recent_dream_ids = []
         if hasattr(self, "dream_log_repo") and self.dream_log_repo:
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(ValueError, TypeError, AttributeError, OSError):
                 logs = self.dream_log_repo.get_recent(limit=div_window)
-                recent_dream_ids = [
-                    getattr(log_item, "conversation_id", None)
-                    for log_item in logs
-                    if getattr(log_item, "conversation_id", None)
-                ]
+                for log_item in logs:
+                    cid = (
+                        log_item.get("conversation_id")
+                        if isinstance(log_item, dict)
+                        else getattr(log_item, "conversation_id", None)
+                    )
+                    if cid:
+                        recent_dream_ids.append(cid)
 
         # 2. Gather dream conversations and apply homeostatic saturation & diversity gating
         convos = self.conversation_repo.list_all()
@@ -380,6 +383,9 @@ class DreamExecutorMixin:
             tags = self.conversation_repo.get_tags(c.id)
             is_dream = any(t["tag_type"] == "structural" and t["tag"] == "dreams" for t in tags)
             if not is_dream:
+                continue
+            is_closed = any(t["tag_type"] == "structural" and t["tag"] == "dream:closed" for t in tags)
+            if is_closed:
                 continue
 
             msg_count = self.message_repo.count_messages(c.id)

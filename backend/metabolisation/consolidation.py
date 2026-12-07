@@ -12,11 +12,12 @@ from backend.metabolisation.sedimentation import (
 logger = logging.getLogger(__name__)
 
 
-def format_messages_text(messages: list) -> str:
-    """Format message objects into 'Human: ...' / 'Agent: ...' text blocks."""
+def format_messages_text(messages: list, *, is_dream: bool = False) -> str:
+    """Format message objects into 'Human: ...' / 'Dream Prompt: ...' / 'Agent: ...' text blocks."""
     formatted_lines = []
+    prompt_label = "Dream Prompt" if is_dream else "Human"
     for msg in messages:
-        speaker_label = "Human" if msg.speaker == "human" else "Agent"
+        speaker_label = prompt_label if msg.speaker == "human" else "Agent"
         formatted_lines.append(f"{speaker_label}: {msg.content}")
     return "\n".join(formatted_lines)
 
@@ -186,10 +187,31 @@ class ConsolidationMixin:
             )
             return
 
+        # Check if conversation is a dream thread and whether its recent trace is inert
+        is_dream = False
+        if hasattr(self.conversation_repo, "get_tags"):
+            tags = self.conversation_repo.get_tags(conversation_id)
+            is_dream = any(t.get("tag_type") == "structural" and t.get("tag") == "dreams" for t in tags)
+
+        closure_repo = getattr(self, "dream_closure_repo", None) or getattr(self.app_state, "dream_closure_repo", None)
+        if is_dream and closure_repo and hasattr(closure_repo, "get_recent_traces"):
+            recent_traces = closure_repo.get_recent_traces(conversation_id=conversation_id, limit=2)
+            if recent_traces and all(
+                tr.get("metabolic_state") == "inert" or tr.get("abstention") for tr in recent_traces
+            ):
+                self.conversation_repo.mark_requires_consolidation(conversation_id, False)
+                self.conversation_repo.update_last_consolidated_at(conversation_id)
+                logger.info(
+                    "Skipping memory/belief writeback for inert dream conversation %s",
+                    conversation_id,
+                )
+                return
+
         # Format new messages text
+        prompt_label = "Dream Prompt" if is_dream else "Human"
         formatted_lines = []
         for msg in new_messages:
-            speaker_label = "Human" if msg.speaker == "human" else "Agent"
+            speaker_label = prompt_label if msg.speaker == "human" else "Agent"
             formatted_lines.append(f"{speaker_label}: {msg.content}")
         new_messages_text = "\n".join(formatted_lines)
 

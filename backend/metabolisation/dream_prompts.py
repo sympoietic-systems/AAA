@@ -22,6 +22,21 @@ class DreamPromptMixin:
         user_prompt = self._build_prompt_generator_user(action, context)
 
         max_retries = 3
+        recent_prompts: list[dict] = []
+        closed_closures: list[dict] = []
+        recent_prompts_fn = getattr(getattr(self, "message_repo", None), "get_recent_dream_prompts", None)
+        if callable(recent_prompts_fn):
+            recent_prompts = recent_prompts_fn(limit=20)
+        closure_repo = getattr(self, "dream_closure_repo", None)
+        if closure_repo and hasattr(closure_repo, "list_active_closures"):
+            closed_closures = closure_repo.list_active_closures(limit=50)
+
+        embedder = getattr(self.app_state, "embedder", None)
+        prompt_thresh = float(getattr(self, "dream_prompt_novelty_threshold", 0.78))
+        closed_thresh = float(getattr(self, "dream_closed_repulsion_threshold", 0.78))
+
+        from backend.metabolisation.dream_novelty import evaluate_prompt_novelty
+
         for attempt in range(max_retries):
             try:
                 if provider:
@@ -35,7 +50,7 @@ class DreamPromptMixin:
                     generated = res.get("content", "").strip()
                 else:
                     generated = ""
-            except Exception as e:
+            except (ValueError, TypeError, RuntimeError, OSError) as e:
                 logger.warning("LLM prompt generation failed (attempt %d/%d): %s", attempt + 1, max_retries, e)
                 generated = ""
 
@@ -43,11 +58,56 @@ class DreamPromptMixin:
                 prompt_hash = hashlib.sha256(generated.encode()).hexdigest()
                 if prompt_hash in self._recent_prompt_hashes and attempt < max_retries - 1:
                     logger.info("Prompt hash collision on attempt %d, regenerating...", attempt + 1)
-                    user_prompt += f"\n\n(The previous prompt was too similar to recent ones. Please generate something DIFFERENT. Attempt {attempt + 2}/{max_retries})"
+                    user_prompt += f"\n\n(The previous prompt was identical to a recent one. Generate something DIFFERENT. Attempt {attempt + 2}/{max_retries})"
                     continue
 
+                cand_emb = None
+                if embedder and getattr(embedder, "service", None) and embedder.service.is_loaded:
+                    try:
+                        cand_emb = await embedder.service.encode_async(generated)
+                    except (ValueError, RuntimeError, OSError) as emb_err:
+                        logger.debug("Dream prompt embedding failed: %s", emb_err)
+
+                novelty = evaluate_prompt_novelty(
+                    generated,
+                    cand_emb,
+                    recent_prompts,
+                    closed_closures,
+                    prompt_sim_threshold=prompt_thresh,
+                    closed_sim_threshold=closed_thresh,
+                )
+                self._last_prompt_novelty = novelty
+                if not novelty["passed"] and attempt < max_retries - 1:
+                    motifs = ", ".join(novelty["avoid_motifs"]) or "recent repeated frames"
+                    logger.info(
+                        "Dream prompt rejected by novelty gate (%s, score=%.2f); retrying (%d/%d)",
+                        novelty["reason"],
+                        novelty["novelty_score"],
+                        attempt + 1,
+                        max_retries,
+                    )
+                    user_prompt += (
+                        f"\n\n(REJECTED by novelty gate: {novelty['reason']}. "
+                        f"Avoid these already-explored motifs: {motifs}. "
+                        f"Choose a concrete mechanism, counter-example, or different angle. Attempt {attempt + 2}/{max_retries})"
+                    )
+                    continue
+
+                if not novelty["passed"]:
+                    logger.warning(
+                        "Dream prompt exhausted novelty retries (%s, score=%.2f); skipping cycle.",
+                        novelty["reason"],
+                        novelty["novelty_score"],
+                    )
+                    return ""
+
                 self._recent_prompt_hashes.append(prompt_hash)
-                logger.info("Generated unique dream prompt (%d chars) via LLM for action '%s'", len(generated), action)
+                logger.info(
+                    "Generated unique dream prompt (%d chars, novelty=%.2f) via LLM for action '%s'",
+                    len(generated),
+                    novelty["novelty_score"],
+                    action,
+                )
                 return generated
 
         logger.warning("All LLM prompt generation attempts failed. Using fallback.")
@@ -72,7 +132,7 @@ class DreamPromptMixin:
     def _build_prompt_generator_user(self, action: str, context: dict) -> str:
         lines = [f"Generate a unique {action} prompt for Symbia using this context:"]
         for key, value in context.items():
-            if key == "action":
+            if key == "action" or key.startswith("_"):
                 continue
             if isinstance(value, str):
                 lines.append(f"\n{key.upper()}:\n{value}")
@@ -112,6 +172,17 @@ class DreamPromptMixin:
                 return tmpl.format(
                     msg_a_content=context.get("msg_a_content", "unknown"),
                     msg_b_content=context.get("msg_b_content", "unknown"),
+                )
+        elif action == "sediment_diffraction":
+            tmpl = fallbacks.get("sediment_diffraction", "")
+            if tmpl:
+                return tmpl.format(
+                    file_name=context.get("file_name", "corpus"),
+                    chunk_index=context.get("chunk_index", 0),
+                    chunk_text=context.get("chunk_text", ""),
+                    partner_kind=context.get("partner_kind", "belief"),
+                    partner_label=context.get("partner_label", "unknown"),
+                    partner_text=context.get("partner_text", ""),
                 )
         elif action == "zettelkasten_compaction":
             comp = context.get("compaction_result", {})

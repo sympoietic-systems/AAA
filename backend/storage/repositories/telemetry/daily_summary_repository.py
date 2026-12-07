@@ -121,10 +121,18 @@ class DailySummaryRepository(BaseRepository):
     def get_daily_details(self, date_str: str, cached_summary: str | None = None) -> dict:
         conn = self._conn()
 
-        # 1. Conversations & Message Counts
+        # 1. Conversations & Message Counts (distinguishing autonomous dream threads)
         conv_rows = conn.execute(
             """SELECT DISTINCT c.id, c.title,
-                      (SELECT COUNT(*) FROM conversation_log WHERE conversation_id = c.id AND strftime('%Y-%m-%d', timestamp) = ?) as msg_cnt
+                      (SELECT COUNT(*) FROM conversation_log WHERE conversation_id = c.id AND strftime('%Y-%m-%d', timestamp) = ?) as msg_cnt,
+                      EXISTS(
+                          SELECT 1 FROM conversation_tags ct
+                          WHERE ct.conversation_id = c.id AND ct.tag_type = 'structural' AND ct.tag = 'dreams'
+                      ) as is_dream,
+                      EXISTS(
+                          SELECT 1 FROM conversation_tags ct
+                          WHERE ct.conversation_id = c.id AND ct.tag_type = 'structural' AND ct.tag = 'dream:closed'
+                      ) as is_closed
                FROM conversations c
                JOIN conversation_log cl ON cl.conversation_id = c.id
                WHERE strftime('%Y-%m-%d', cl.timestamp) = ?""",
@@ -132,7 +140,14 @@ class DailySummaryRepository(BaseRepository):
         ).fetchall()
 
         conversations = [
-            {"id": r["id"], "title": r["title"] or "Untitled", "message_count": r["msg_cnt"]} for r in conv_rows
+            {
+                "id": r["id"],
+                "title": r["title"] or "Untitled",
+                "message_count": r["msg_cnt"],
+                "is_dream": bool(r["is_dream"]),
+                "is_closed": bool(r["is_closed"]),
+            }
+            for r in conv_rows
         ]
         total_messages = sum(c["message_count"] for c in conversations)
 
@@ -256,6 +271,51 @@ class DailySummaryRepository(BaseRepository):
 
         evolution_count = len(belief_events) + len(skill_events) + len(commitment_events)
 
+        # 5. Autonomous Dream Closures & Metabolic Health (best-effort if m072 tables exist)
+        dream_closures: list[dict] = []
+        metabolic_health: dict[str, int] = {
+            "active_dream_turns": 0,
+            "inert_dream_turns": 0,
+            "abstention_closures": 0,
+        }
+        import sqlite3 as _sqlite3
+
+        try:
+            closure_rows = conn.execute(
+                """SELECT conversation_id, title, closure_reason, turns_executed, abstention, unresolved_friction_json
+                   FROM dream_topic_closures
+                   WHERE substr(closed_at, 1, 10) = ?
+                   ORDER BY closed_at DESC""",
+                (date_str,),
+            ).fetchall()
+            for cr in closure_rows:
+                dream_closures.append(
+                    {
+                        "conversation_id": cr["conversation_id"],
+                        "title": cr["title"],
+                        "closure_reason": cr["closure_reason"],
+                        "turns_executed": cr["turns_executed"],
+                        "abstention": bool(cr["abstention"]),
+                        "unresolved_friction_json": cr["unresolved_friction_json"],
+                    }
+                )
+            metabolic_health["abstention_closures"] = sum(1 for dc in dream_closures if dc["abstention"])
+
+            trace_rows = conn.execute(
+                """SELECT metabolic_state, COUNT(*) AS cnt
+                   FROM dream_metabolic_trace
+                   WHERE substr(created_at, 1, 10) = ?
+                   GROUP BY metabolic_state""",
+                (date_str,),
+            ).fetchall()
+            for tr in trace_rows:
+                if tr["metabolic_state"] == "inert":
+                    metabolic_health["inert_dream_turns"] = int(tr["cnt"])
+                elif tr["metabolic_state"] == "active":
+                    metabolic_health["active_dream_turns"] = int(tr["cnt"])
+        except _sqlite3.OperationalError:
+            pass
+
         return {
             "date": date_str,
             "metrics": {
@@ -273,6 +333,8 @@ class DailySummaryRepository(BaseRepository):
             },
             "conversations": conversations,
             "research_tasks": research_tasks,
+            "dream_closures": dream_closures,
+            "metabolic_health": metabolic_health,
             "summary": cached_summary,
         }
 
@@ -280,7 +342,17 @@ class DailySummaryRepository(BaseRepository):
     def get_daily_transcripts(self, date_str: str) -> list[str]:
         conn = self._conn()
         msg_rows = conn.execute(
-            """SELECT cl.conversation_id, cl.speaker, cl.content, c.title
+            """SELECT cl.conversation_id, cl.speaker, cl.content, c.title,
+                      EXISTS(
+                          SELECT 1 FROM conversation_tags ct
+                          WHERE ct.conversation_id = cl.conversation_id
+                            AND ct.tag_type = 'structural' AND ct.tag = 'dreams'
+                      ) as is_dream,
+                      EXISTS(
+                          SELECT 1 FROM conversation_tags ct
+                          WHERE ct.conversation_id = cl.conversation_id
+                            AND ct.tag_type = 'structural' AND ct.tag = 'dream:closed'
+                      ) as is_closed
                FROM conversation_log cl
                LEFT JOIN conversations c ON cl.conversation_id = c.id
                WHERE strftime('%Y-%m-%d', cl.timestamp) = ?
@@ -293,10 +365,20 @@ class DailySummaryRepository(BaseRepository):
             current_conv = None
             for r in msg_rows:
                 conv_title = r["title"] or r["conversation_id"]
+                is_dream = bool(r["is_dream"])
+                is_closed = bool(r["is_closed"])
                 if current_conv != r["conversation_id"]:
                     current_conv = r["conversation_id"]
-                    transcripts.append(f"\n--- Conversation: {conv_title} ---")
-                speaker = (r["speaker"] or "user").upper()
+                    if is_dream:
+                        state_label = "closed" if is_closed else "open"
+                        transcripts.append(f"\n--- Autonomous Dream ({state_label}): {conv_title} ---")
+                    else:
+                        transcripts.append(f"\n--- Human Conversation: {conv_title} ---")
+                raw_speaker = r["speaker"] or "user"
+                if is_dream:
+                    speaker = "DREAM PROMPT" if raw_speaker == "human" else "SYMBIA DREAM"
+                else:
+                    speaker = raw_speaker.upper()
                 content_text = r["content"][:500] if r["content"] else ""
                 transcripts.append(f"{speaker}: {content_text}")
         return transcripts

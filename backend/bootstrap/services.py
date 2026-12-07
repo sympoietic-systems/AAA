@@ -30,6 +30,7 @@ if TYPE_CHECKING:
         ConsolidationCheckpointRepository,
         ConversationRepository,
         DailySummaryRepository,
+        DreamClosureRepository,
         DreamLogRepository,
         ErrorLogRepository,
         ExpertiseRepository,
@@ -74,6 +75,7 @@ class AppServices:
     expertise_repo: ExpertiseRepository
     personality_state_repo: PersonalityStateRepository
     dream_log_repo: DreamLogRepository
+    dream_closure_repo: DreamClosureRepository
     daily_summary_repo: DailySummaryRepository
     research_task_repo: ResearchTaskRepository
     research_branch_repo: ResearchBranchRepository

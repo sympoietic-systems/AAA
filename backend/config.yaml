@@ -228,14 +228,26 @@ daemon:
   short_window_hours: 8           # short burst-prevention window (hours)
   short_window_max: 2             # max dreams allowed in short_window_hours
   drift_coefficient: 0.00001     # decay speed for somatic belief drift
-  belief_dream_cooldown_minutes: 30  # minimum minutes between dreams about the same belief
+  belief_dream_cooldown_minutes: 2880  # minimum minutes between dreams about the same belief (48h)
   prompt_hash_window: 10             # number of recent prompt hashes to deduplicate against
   dream_resonance_turns: 3           # max self-response rounds per dream (rhizomatic resonance; 1 = classic single-turn)
   resonance_stagnation: 0.98         # intra-dream assistant similarity threshold for early termination
-  max_resonance_tokens: 12000         # cumulative assistant token cap per dream cycle (3 turns)
-  consolidate_cooldown_hours: 12      # hours before re-consolidating an already-summarized conversation
-  consolidate_min_new_messages: 4     # minimum new messages since last checkpoint to trigger re-consolidation
+  max_resonance_tokens: 12000        # cumulative assistant token cap per dream cycle (3 turns)
+  consolidate_cooldown_hours: 12     # hours before re-consolidating an already-summarized conversation
+  consolidate_min_new_messages: 4    # minimum new messages since last checkpoint to trigger re-consolidation
   consolidate_first_time_threshold: 12  # minimum messages for first-ever consolidation (no prior checkpoint)
+  dream_convo_soft_cap: 8            # warning threshold: preferential bias toward closing
+  dream_convo_hard_cap: 12           # hard saturation limit: close topic & exclude from continuation
+  dream_convo_diversity_window: 4    # lookback window across recent dream runs
+  dream_convo_max_recent_repeats: 2  # max repeats in window before mandatory diversification
+  stagnation_action_cooldown_hours: 24  # cooldown after handling stagnation on an unchanged idle conversation
+  dream_prompt_novelty_threshold: 0.78  # max cosine similarity vs recent dream prompts before rejection
+  dream_closed_repulsion_threshold: 0.78  # max cosine similarity vs closed-topic centroids before repulsion
+  dream_dream_seed_quota: 0.05       # max share of dreamx-dream seed pairs (1/20) gated by centroid divergence
+  dream_early_close_streak: 3        # consecutive low-drift turns before metabolic early closure
+  dream_early_close_drift: 0.12      # max thread-internal embedding drift from centroid for saturation
+  dream_min_turns_before_close: 4    # minimum messages in dream thread before early closure can fire
+  dream_closed_cooldown_days: 14     # days before a closed topic centroid expires from repulsion
 
 # ── LLM Compression (R5) ────────────────────────
 # Tier 2 batch compression using lightweight LLM.
@@ -447,14 +459,6 @@ research_consolidation:
   min_assets_per_batch: 2
   skip_pruned_branches: true
   consolidate_synthesis: true
-
-# ── Dream Daemon & Topic Arbitration ─────────────
-daemon:
-  enabled: true
-  dream_convo_soft_cap: 16
-  dream_convo_hard_cap: 36
-  dream_convo_diversity_window: 4
-  dream_convo_max_recent_repeats: 2
 
 # ── Server ───────────────────────────────────────
 uploads:

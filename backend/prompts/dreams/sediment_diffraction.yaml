@@ -1,0 +1,12 @@
+# Sediment Diffraction — Corpus-to-Belief/Memory Collision Prompts
+# Path: backend/prompts/dreams/sediment_diffraction.yaml
+
+user_prompt: |
+  Consider this under-explored passage from '{file_name}' (chunk {chunk_index}):
+  "{chunk_text}"
+
+  Collide it against our {partner_kind} '{partner_label}':
+  "{partner_text}"
+
+  What concrete tension, counter-example, or structural mismatch emerges when
+  reading the passage through this {partner_kind}? Be specific to the text.

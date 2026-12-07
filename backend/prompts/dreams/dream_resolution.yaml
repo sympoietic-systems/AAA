@@ -23,8 +23,8 @@ reuse_system: |
   role: dream-controller
   task: dream → reuse | create convo
   rules:
-    1. same topic → reuse (any msg count)
-    2. new → concise title (topic description, e.g. "Somatic Drift")
+    1. same open theme below cap → reuse
+    2. new or repelled from closed themes → create concise title (topic description, e.g. "Somatic Drift")
   output: !raw JSON
 
 output_format: "{decision: reuse|create, conversation_id: str|null, new_title: str|null}"

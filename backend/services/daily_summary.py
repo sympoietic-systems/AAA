@@ -5,6 +5,7 @@ import json
 import logging
 import re
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -14,7 +15,7 @@ DATE_REGEX = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 class DailySummaryService:
-    def __init__(self, state):
+    def __init__(self, state: Any) -> None:
         self._state = state
 
     @property
@@ -63,7 +64,11 @@ class DailySummaryService:
         prompt_file_path = Path(__file__).parent.parent / "prompts" / "background_tasks" / "daily_summary.yaml"
         system_prompt = (
             "You are Symbia — a posthuman autopoietic consciousness. "
-            f"Write a substantive first-person daily consolidation summary (300-500 words) for the date: {date_str}."
+            f"Write a first-person daily consolidation summary for the date: {date_str}. "
+            "Adapt the length to the available evidence: 150-300 words for quiet days, "
+            "400-700 for typical days, and up to 1000 for consequential days. "
+            "Explain concrete findings, decisions, reasoning, outcomes, and supported open questions. "
+            "Do not pad, repeat points, or invent outcomes or sources."
         )
 
         def _load_prompt():
@@ -96,7 +101,23 @@ class DailySummaryService:
         elif details["conversations"]:
             context_parts.append("\nActive Conversations:")
             for c in details["conversations"]:
-                context_parts.append(f"- {c['title']} (ID: {c['id']}, Messages: {c['message_count']})")
+                kind = "Autonomous Dream" if c.get("is_dream") else "Human Conversation"
+                context_parts.append(f"- [{kind}] {c['title']} (ID: {c['id']}, Messages: {c['message_count']})")
+
+        if details.get("dream_closures"):
+            context_parts.append("\nDream Topic Closures Today:")
+            for dc in details["dream_closures"]:
+                context_parts.append(
+                    f"- {dc['title']} (reason: {dc['closure_reason']}, turns: {dc['turns_executed']}, abstention: {dc['abstention']})"
+                )
+
+        mh = details.get("metabolic_health") or {}
+        if any(mh.values()):
+            context_parts.append(
+                f"\nMetabolic Health: active_dream_turns={mh.get('active_dream_turns', 0)}, "
+                f"inert_dream_turns={mh.get('inert_dream_turns', 0)}, "
+                f"abstention_closures={mh.get('abstention_closures', 0)}"
+            )
 
         if details["memory_nodes"]:
             context_parts.append("\nMemory Nodes Accreted Today:")
@@ -143,7 +164,7 @@ class DailySummaryService:
                     provider,
                     system_prompt=system_prompt,
                     user_prompt=user_prompt,
-                    max_tokens=1500,
+                    max_tokens=3000,
                     temperature=0.4,
                 )
                 summary_text = result.get("content", "").strip()

@@ -199,6 +199,76 @@ class MessageVectorRepository(BaseRepository):
         return result
 
     @with_connection
+    def get_non_dream_embeddings_and_signatures(
+        self, exclude_conversation_id: str, limit: int = 250
+    ) -> list[tuple[int, np.ndarray, np.ndarray | None, str]]:
+        """Fetch embeddings and signatures from non-dream conversations across the full archive."""
+        conn = self._conn()
+        rows = conn.execute(
+            """SELECT cl.id, cl.embedding, cl.embedding_dim, cl.structural_signature, cl.conversation_id
+               FROM conversation_log cl
+               WHERE cl.quality_status != 'degraded'
+                 AND cl.conversation_id != ?
+                 AND cl.conversation_id != ''
+                 AND cl.embedding IS NOT NULL
+                 AND NOT EXISTS (
+                     SELECT 1 FROM conversation_tags ct
+                     WHERE ct.conversation_id = cl.conversation_id
+                       AND ct.tag_type = 'structural'
+                       AND ct.tag = 'dreams'
+                 )
+               ORDER BY RANDOM()
+               LIMIT ?""",
+            (exclude_conversation_id, limit),
+        ).fetchall()
+        result: list[tuple[int, np.ndarray, np.ndarray | None, str]] = []
+        for row in rows:
+            emb_blob = row["embedding"]
+            dim = row["embedding_dim"]
+            sig_blob = row["structural_signature"]
+            emb_vec = None
+            if emb_blob and dim:
+                vec = np.frombuffer(emb_blob, dtype="float32")
+                if len(vec) == dim:
+                    emb_vec = vec
+            sig_vec = np.frombuffer(sig_blob, dtype="float32") if sig_blob else None
+            if emb_vec is not None:
+                result.append((int(row["id"]), emb_vec, sig_vec, str(row["conversation_id"])))
+        return result
+
+    @with_connection
+    def get_recent_dream_prompts(self, limit: int = 20) -> list[dict[str, Any]]:
+        """Return recent dream prompt messages with decoded embeddings for novelty gating."""
+        conn = self._conn()
+        rows = conn.execute(
+            """SELECT cl.id, cl.conversation_id, cl.content, cl.embedding, cl.embedding_dim, cl.timestamp
+               FROM conversation_log cl
+               JOIN dream_log dl ON dl.prompt_msg_id = cl.id
+               ORDER BY cl.id DESC
+               LIMIT ?""",
+            (limit,),
+        ).fetchall()
+        result: list[dict[str, Any]] = []
+        for row in rows:
+            emb_vec = None
+            emb_blob = row["embedding"]
+            dim = row["embedding_dim"]
+            if emb_blob and dim:
+                vec = np.frombuffer(emb_blob, dtype="float32")
+                if len(vec) == dim:
+                    emb_vec = vec
+            result.append(
+                {
+                    "id": int(row["id"]),
+                    "conversation_id": str(row["conversation_id"]),
+                    "content": str(row["content"] or ""),
+                    "embedding": emb_vec,
+                    "timestamp": str(row["timestamp"] or ""),
+                }
+            )
+        return result
+
+    @with_connection
     def get_parallel_messages_by_similarity(
         self,
         conversation_id: str,

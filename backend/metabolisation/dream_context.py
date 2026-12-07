@@ -5,6 +5,7 @@ import json
 import logging
 import math
 from datetime import UTC, datetime
+from typing import Any
 
 import numpy as np
 
@@ -136,7 +137,14 @@ class DreamContextMixin:
             return None, 0.0
 
         scores.sort(key=lambda x: x[1], reverse=True)
-        return scores[0][0], scores[0][1]
+        top_k = scores[: min(4, len(scores))]
+        if len(top_k) == 1:
+            return top_k[0][0], top_k[0][1]
+        import random
+
+        weights = [max(0.05, float(s)) for _, s in top_k]
+        chosen_belief, chosen_score = random.choices(top_k, weights=weights, k=1)[0]
+        return chosen_belief, chosen_score
 
     async def _build_nomadic_synthesis_prompt(self, exclude_convo_id: str) -> str:
         """Retrieve random historical inputs and build a nomadic synthesis prompt string."""
@@ -189,32 +197,84 @@ class DreamContextMixin:
             logger.error("Failed to compile nomadic synthesis prompt: %s", e)
             return nomadic.get("fallback_error", "Reflect on our historical memories and synthesize a dream note.")
 
-    async def _build_nomadic_synthesis_context(self, exclude_convo_id: str) -> dict:
-        ctx = {"action": "nomadic_synthesis"}
-        try:
-            records = self.message_repo.get_embeddings_and_signatures_except(exclude_convo_id, limit=100)
-            if len(records) < 2:
-                return ctx
+    def _select_seed_pair(
+        self,
+        records: list[tuple[Any, ...]],
+        recent_ids: set[str] | None = None,
+    ) -> tuple[int, int] | None:
+        """Select two semantically orthogonal yet structurally resonant seed message IDs."""
+        if len(records) < 2:
+            return None
+        import random
 
+        pool = list(records)
+        if recent_ids:
+            fresh = [r for r in pool if str(r[0]) not in recent_ids]
+            if len(fresh) >= 2:
+                pool = fresh
+        random.shuffle(pool)
+
+        half = max(1, len(pool) // 2)
+        left = pool[: min(30, half)]
+        right = pool[half : half + 30] or pool[1:]
+        for item_a in left:
+            idx_a, emb_a, sig_a = item_a[0], item_a[1], item_a[2]
+            for item_b in right:
+                idx_b, emb_b, sig_b = item_b[0], item_b[1], item_b[2]
+                if idx_a == idx_b or emb_a is None or emb_b is None or sig_a is None or sig_b is None:
+                    continue
+                sem_sim = cosine_similarity(emb_a, emb_b)
+                struct_sim = cosine_similarity(sig_a, sig_b)
+                if sem_sim < 0.45 and struct_sim > 0.75:
+                    return int(idx_a), int(idx_b)
+        return int(pool[0][0]), int(pool[1][0])
+
+    async def _build_nomadic_synthesis_context(self, exclude_convo_id: str) -> dict:
+        ctx: dict = {"action": "nomadic_synthesis"}
+        try:
+            recent_ids: set[str] = set()
+            closure_repo = getattr(self, "dream_closure_repo", None)
+            if closure_repo:
+                recent_rows = closure_repo.get_recent_seed_ids("message", limit=40)
+                recent_ids = {str(r["source_id"]) for r in recent_rows}
+
+            non_dream_fn = getattr(self.message_repo, "get_non_dream_embeddings_and_signatures", None)
+            if callable(non_dream_fn):
+                records = non_dream_fn(exclude_convo_id, limit=250)
+            else:
+                records = self.message_repo.get_embeddings_and_signatures_except(exclude_convo_id, limit=250)
+
+            # Bounded metabolic quota (<= 1/20) for dream x dream re-entry when divergent
             import random
 
-            random.shuffle(records)
+            quota = float(getattr(self, "dream_dream_seed_quota", 0.05))
+            if (len(records) < 2 or random.random() < quota) and hasattr(
+                self.message_repo, "get_embeddings_and_signatures_except"
+            ):
+                all_records = self.message_repo.get_embeddings_and_signatures_except(exclude_convo_id, limit=100)
+                if len(records) < 2:
+                    records = all_records
+                elif all_records:
+                    # Keep only seeds sufficiently distant (> 0.30) from the current dream centroid
+                    recent_prompts_fn = getattr(self.message_repo, "get_recent_dream_prompts", None)
+                    prompt_vecs = (
+                        [p["embedding"] for p in recent_prompts_fn(limit=10) if p.get("embedding") is not None]
+                        if callable(recent_prompts_fn)
+                        else []
+                    )
+                    if prompt_vecs:
+                        centroid = np.mean(np.stack(prompt_vecs, axis=0), axis=0)
+                        divergent = [
+                            r
+                            for r in all_records
+                            if r[1] is not None and (1.0 - cosine_similarity(r[1], centroid)) > 0.30
+                        ]
+                        if len(divergent) >= 2:
+                            records = divergent
 
-            selected_pair = None
-            for idx_a, emb_a, sig_a in records[:30]:
-                for idx_b, emb_b, sig_b in records[30:60]:
-                    if emb_a is None or emb_b is None or sig_a is None or sig_b is None:
-                        continue
-                    sem_sim = cosine_similarity(emb_a, emb_b)
-                    struct_sim = cosine_similarity(sig_a, sig_b)
-                    if sem_sim < 0.45 and struct_sim > 0.75:
-                        selected_pair = (idx_a, idx_b)
-                        break
-                if selected_pair:
-                    break
-
+            selected_pair = self._select_seed_pair(records, recent_ids=recent_ids)
             if not selected_pair:
-                selected_pair = (records[0][0], records[1][0])
+                return ctx
 
             msg_a = self.message_repo.get_by_id(selected_pair[0])
             msg_b = self.message_repo.get_by_id(selected_pair[1])
@@ -223,10 +283,157 @@ class DreamContextMixin:
                 ctx["msg_a_content"] = msg_a.content
             if msg_b:
                 ctx["msg_b_content"] = msg_b.content
-        except Exception as e:
+            ctx["_seed_records"] = [
+                ("message", str(selected_pair[0])),
+                ("message", str(selected_pair[1])),
+            ]
+        except (ValueError, TypeError, KeyError, RuntimeError, OSError) as e:
             logger.error("Failed to build nomadic synthesis context: %s", e)
 
         return ctx
+
+    async def _build_sediment_diffraction_context(self, exclude_convo_id: str) -> dict:
+        """Sample an under-explored perception_sediment chunk paired with a belief, skill, or message."""
+        ctx: dict = {"action": "sediment_diffraction"}
+        perception_repo = getattr(self, "perception_repo", None)
+        if not perception_repo or not hasattr(perception_repo, "get_least_used_chunks"):
+            return ctx
+
+        closure_repo = getattr(self, "dream_closure_repo", None)
+        usage_counts = closure_repo.get_seed_usage_counts("perception_chunk") if closure_repo else {}
+        chunks = await asyncio.to_thread(perception_repo.get_least_used_chunks, usage_counts, 20)
+        if not chunks:
+            return ctx
+
+        import random
+
+        chunk = random.choice(chunks[: min(5, len(chunks))])
+        file_label = str(chunk.get("display_name") or chunk.get("file_name") or "corpus")
+        chunk_idx = int(chunk.get("chunk_index") or 0)
+        chunk_text = str(chunk.get("chunk_text") or "")[:900]
+        chunk_key = f"{chunk.get('file_name')}:{chunk_idx}"
+
+        partner_kind = "belief"
+        partner_label = "unknown"
+        partner_text = ""
+        seeds: list[tuple[str, str]] = [("perception_chunk", chunk_key)]
+
+        skill_repo = getattr(self, "skill_repo", None)
+        use_skill = bool(skill_repo and random.random() < 0.45)
+        if use_skill and skill_repo is not None:
+            skills = [s for s in skill_repo.list_all() if getattr(s, "lifecycle_stage", "") == "crystallized"]
+            if skills:
+                sk = random.choice(skills)
+                partner_kind = "skill"
+                partner_label = str(getattr(sk, "name", "skill"))
+                partner_text = str(getattr(sk, "description", "") or getattr(sk, "short_content", ""))[:500]
+                seeds.append(("skill", str(getattr(sk, "id", partner_label))))
+
+        if not partner_text and self.belief_repo:
+            beliefs = [
+                b
+                for b in self.belief_repo.list_beliefs("symbia")
+                if getattr(b, "lifecycle_stage", "") not in ("collapsed", "faded")
+            ]
+            if beliefs:
+                b = random.choice(beliefs)
+                partner_kind = "belief"
+                partner_label = str(b.label)
+                partner_text = str(b.statement)[:500]
+                seeds.append(("belief", str(b.id)))
+
+        ctx.update(
+            {
+                "file_name": file_label,
+                "chunk_index": chunk_idx,
+                "chunk_text": chunk_text,
+                "partner_kind": partner_kind,
+                "partner_label": partner_label,
+                "partner_text": partner_text,
+                "_seed_records": seeds,
+            }
+        )
+        return ctx
+
+    async def _build_diverse_web_query(self, hotspot: BeliefNode) -> str | None:
+        """Generate a non-repetitive web search query checked against exogenous_stream history."""
+        from backend.metabolisation.dream_novelty import is_query_diverse
+        from backend.modules.llm_client import generate_unified
+
+        perception_repo = getattr(self, "perception_repo", None)
+        recent_queries: list[dict[str, str]] = []
+        if perception_repo and hasattr(perception_repo, "get_recent_exogenous_queries"):
+            recent_queries = await asyncio.to_thread(perception_repo.get_recent_exogenous_queries, 20)
+
+        bg_engine = getattr(self.app_state, "background_engine", None)
+        provider = bg_engine.provider if bg_engine else getattr(self.app_state, "llm_provider", None)
+        if provider:
+            avoid = "\n".join(f"- {q['query_used']}" for q in recent_queries[:10] if q.get("query_used"))
+            sys_p = (
+                "Generate ONE concise web search query (4-9 words) to find concrete external empirical "
+                "or theoretical research that challenges or tests the given belief. "
+                "Output ONLY the search query string, no quotes or commentary."
+            )
+            user_p = (
+                f"Belief label: {hotspot.label}\n"
+                f"Belief statement: {hotspot.statement[:400]}\n"
+                f"Queries to AVOID (already searched recently):\n{avoid or '(none)'}"
+            )
+            try:
+                res = await generate_unified(
+                    provider, system_prompt=sys_p, user_prompt=user_p, temperature=0.8, max_tokens=64
+                )
+                candidate = (res.get("content") or "").strip().strip("\"'")
+                if candidate and is_query_diverse(candidate, recent_queries):
+                    return candidate
+            except (ValueError, TypeError, RuntimeError, OSError) as e:
+                logger.debug("Diverse web query generation failed: %s", e)
+
+        fallback = f"{hotspot.label.replace('-', ' ')} empirical critique counterexample"
+        return fallback if is_query_diverse(fallback, recent_queries) else None
+
+    def _is_stagnation_handled(self, active_convo_id: str) -> bool:
+        """Return True if stagnation on (active_convo_id, last_msg_id) was already handled within cooldown."""
+        if not self.message_repo:
+            return False
+        last_msgs = self.message_repo.get_recent(limit=1, conversation_id=active_convo_id)
+        last_msg_id = int(last_msgs[0].id) if last_msgs and last_msgs[0].id is not None else 0
+        state = getattr(self, "_handled_stagnation_state", None)
+        cooldown_hours = float(getattr(self, "stagnation_action_cooldown_hours", 24))
+        now = datetime.now(UTC).timestamp()
+        if (
+            state
+            and state[0] == active_convo_id
+            and state[1] == last_msg_id
+            and (now - state[2]) < cooldown_hours * 3600
+        ):
+            return True
+
+        dream_log_repo = getattr(self, "dream_log_repo", None)
+        if dream_log_repo and hasattr(dream_log_repo, "get_latest_by_action"):
+            latest = dream_log_repo.get_latest_by_action("nomadic_synthesis")
+            if latest and latest.get("timestamp"):
+                try:
+                    ts = datetime.fromisoformat(str(latest["timestamp"]).replace("Z", "+00:00"))
+                    if ts.tzinfo is None:
+                        ts = ts.replace(tzinfo=UTC)
+                    last_msg_ts = last_msgs[0].timestamp if last_msgs else None
+                    if isinstance(last_msg_ts, str):
+                        last_msg_ts = datetime.fromisoformat(last_msg_ts.replace("Z", "+00:00"))
+                    if last_msg_ts and last_msg_ts.tzinfo is None:
+                        last_msg_ts = last_msg_ts.replace(tzinfo=UTC)
+                    # If no new message arrived in active_convo since last nomadic_synthesis and within cooldown
+                    if last_msg_ts and ts >= last_msg_ts and (now - ts.timestamp()) < cooldown_hours * 3600:
+                        self._handled_stagnation_state = (active_convo_id, last_msg_id, ts.timestamp())
+                        return True
+                except ValueError:
+                    pass
+        return False
+
+    def _mark_stagnation_handled(self, active_convo_id: str) -> None:
+        last_msgs = self.message_repo.get_recent(limit=1, conversation_id=active_convo_id) if self.message_repo else []
+        last_msg_id = int(last_msgs[0].id) if last_msgs and last_msgs[0].id is not None else 0
+        self._handled_stagnation_state = (active_convo_id, last_msg_id, datetime.now(UTC).timestamp())
 
     async def _get_dream_context_for_belief(self, belief: BeliefNode, action: str) -> dict:
         ctx = {

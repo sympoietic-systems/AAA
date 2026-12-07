@@ -71,25 +71,37 @@ Configure daemon thresholds in `backend/config.yaml` or override them in `.env`:
 ```yaml
 daemon:
   enabled: true
-  check_interval: 300        # seconds between tick evaluations (5 min)
-  idle_threshold: 1800       # seconds of user silence before dreaming (30 min)
-  min_dream_interval: 3600   # minimum seconds between successive dreams (1 hour)
-  max_daily_dreams: 6        # max dreams in rolling 24h window
-  short_window_hours: 8      # short burst-prevention window (hours)
-  short_window_max: 2        # max dreams allowed in short window
+  check_interval: 60                 # seconds between tick evaluations
+  idle_threshold: 1800               # seconds of user silence before dreaming (30 min)
+  min_dream_interval: 3600           # minimum seconds between successive dreams (1 hour)
+  max_daily_dreams: 30               # max dreams in rolling 24h window
+  short_window_hours: 8              # short burst-prevention window (hours)
+  short_window_max: 2                # max dreams allowed in short window
   drift_coefficient: 0.00001
+  belief_dream_cooldown_minutes: 2880  # 48h per-belief dream cooldown
+  dream_convo_soft_cap: 8
+  dream_convo_hard_cap: 12
+  dream_convo_diversity_window: 4
+  dream_convo_max_recent_repeats: 2
+  stagnation_action_cooldown_hours: 24
 ```
 
 ### Environment Variable Overrides (`.env`)
 ```bash
 AAA_DAEMON_ENABLED=true
-AAA_DAEMON_CHECK_INTERVAL=300       # seconds between tick evaluations (5 min)
+AAA_DAEMON_CHECK_INTERVAL=60        # seconds between tick evaluations
 AAA_DAEMON_IDLE_THRESHOLD=1800      # seconds of user silence (30 min)
 AAA_DAEMON_MIN_DREAM_INTERVAL=3600  # minimum seconds between dreams (1 hour)
-AAA_DAEMON_MAX_DAILY_DREAMS=6       # max dreams in rolling 24h window
+AAA_DAEMON_MAX_DAILY_DREAMS=30      # max dreams in rolling 24h window
 AAA_DAEMON_SHORT_WINDOW_HOURS=8     # burst-prevention window (hours)
 AAA_DAEMON_SHORT_WINDOW_MAX=2       # max dreams in short window
 AAA_DAEMON_DRIFT_COEFFICIENT=0.00001
+AAA_DAEMON_BELIEF_DREAM_COOLDOWN_MINUTES=2880
+AAA_DAEMON_DREAM_CONVO_SOFT_CAP=8
+AAA_DAEMON_DREAM_CONVO_HARD_CAP=12
+AAA_DAEMON_DREAM_CONVO_DIVERSITY_WINDOW=4
+AAA_DAEMON_DREAM_CONVO_MAX_RECENT_REPEATS=2
+AAA_DAEMON_STAGNATION_COOLDOWN_HOURS=24
 ```
 
 ---
@@ -104,6 +116,15 @@ Instead of writing all dreams to a single, monolithic log or dividing them stric
 * **Selection Process**: The daemon queries the background LLM (via the `dream_topic_decision` action) with the proposed dream action, the proposed dream prompt content, and a detailed list of active dream logs. Each log in the list includes its title, message count, and its latest human-readable consolidation summary (truncated to 300 characters for token efficiency).
 * **Thematic Alignment**: The model decides whether to **reuse** an existing dream conversation (if it has a strong conceptual alignment with the new dream's theme) or **create** a new one.
 * **Concise Evocative Titles**: If the model decides to create a new conversation, it generates a concise, theme-specific, lowercase title using hyphens (e.g., `somatic-attractor-drift`, `diffractive-glitch-metabolism`, `exogenous-knowledge-collision`) representing the specific topic/theme, avoiding generic words.
+
+---
+
+### 3. Exploratory Seed Ecology, Novelty Gating & Topic Closure
+See [DREAM_EXPLORATION_AND_CLOSURE_PLAN.md](DREAM_EXPLORATION_AND_CLOSURE_PLAN.md) for the full contract:
+- **Tension-Weighted Action Selection:** `nomadic_synthesis` respects a per-conversation stagnation cursor (`stagnation_action_cooldown_hours`), rotating with `sediment_diffraction` (least-used `perception_sediment` chunks), `exogenous_web_harvesting` (query-diverse via `exogenous_stream`), `intra_active_monologue` (stochastic top-$K$ over 48h-cooled beliefs), `zettelkasten_compaction`, and `somatic_drift_reflection`.
+- **Non-Dream Archive & Bounded Metabolic Quota:** `nomadic_synthesis` samples across non-dream conversations (`structural:dreams` excluded), permitting `dream × dream` re-entry on at most `<= 1/20` cycles when centroid distance `> 0.30`.
+- **Persisted Frame Novelty Gate:** `DreamPromptMixin` rejects prompts colliding with recent dream prompts (embedding cosine `> 0.78` or lexical concept-token Jaccard `> 0.45`) or active `dream_topic_closures` centroids (`> 0.78`), pivoting actions if retries exhaust.
+- **Topic Closure & Metabolic Inertness:** Threads close at `dream_convo_hard_cap` (12 messages) or earlier upon thread-internal drift saturation (`< 0.12`), executing a terminal diffraction turn (`topic_closure.yaml`), tagging `dream:closed`, and skipping memory/belief writebacks on inert/abstained turns while logging to `dream_metabolic_trace`.
 
 ---
 

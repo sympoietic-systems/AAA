@@ -50,6 +50,7 @@ class AutopoieticDreamDaemon(
         self.checkpoint_repo = getattr(app_state, "checkpoint_repo", None)
         self.skill_repo = getattr(app_state, "skill_repo", None)
         self.dream_log_repo = getattr(app_state, "dream_log_repo", None)
+        self.dream_closure_repo = getattr(app_state, "dream_closure_repo", None)
         self.background_engine = getattr(app_state, "background_engine", None)
         self.pipeline = app_state.pipeline
         self.perception_repo = getattr(app_state, "perception_repo", None)
@@ -61,7 +62,7 @@ class AutopoieticDreamDaemon(
         self.check_interval = daemon_cfg.get("check_interval", 60)  # seconds
         self.idle_threshold = daemon_cfg.get("idle_threshold", 60)  # seconds (short for testing)
         self.min_dream_interval = daemon_cfg.get("min_dream_interval", 120)  # seconds between dream actions
-        self.belief_dream_cooldown_minutes = daemon_cfg.get("belief_dream_cooldown_minutes", 30)
+        self.belief_dream_cooldown_minutes = daemon_cfg.get("belief_dream_cooldown_minutes", 2880)
         self.prompt_hash_window = daemon_cfg.get("prompt_hash_window", 10)
         self.dream_resonance_turns = daemon_cfg.get("dream_resonance_turns", 1)
         self.resonance_stagnation = daemon_cfg.get("resonance_stagnation", 0.98)
@@ -69,6 +70,16 @@ class AutopoieticDreamDaemon(
         self.consolidate_cooldown_hours = daemon_cfg.get("consolidate_cooldown_hours", 12)
         self.consolidate_min_new_messages = daemon_cfg.get("consolidate_min_new_messages", 4)
         self.consolidate_first_time_threshold = daemon_cfg.get("consolidate_first_time_threshold", 12)
+        self.dream_convo_soft_cap = daemon_cfg.get("dream_convo_soft_cap", 8)
+        self.dream_convo_hard_cap = daemon_cfg.get("dream_convo_hard_cap", 12)
+        self.stagnation_action_cooldown_hours = daemon_cfg.get("stagnation_action_cooldown_hours", 24)
+        self.dream_prompt_novelty_threshold = daemon_cfg.get("dream_prompt_novelty_threshold", 0.78)
+        self.dream_closed_repulsion_threshold = daemon_cfg.get("dream_closed_repulsion_threshold", 0.78)
+        self.dream_dream_seed_quota = daemon_cfg.get("dream_dream_seed_quota", 0.05)
+        self.dream_early_close_streak = daemon_cfg.get("dream_early_close_streak", 3)
+        self.dream_early_close_drift = daemon_cfg.get("dream_early_close_drift", 0.12)
+        self.dream_min_turns_before_close = daemon_cfg.get("dream_min_turns_before_close", 4)
+        self.dream_closed_cooldown_days = daemon_cfg.get("dream_closed_cooldown_days", 14)
 
         # Execution constraints (two-tier budget)
         self.max_daily_dreams = daemon_cfg.get("max_daily_dreams", 120)

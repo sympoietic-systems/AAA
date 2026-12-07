@@ -12,10 +12,14 @@ system_prompt: |
   3. Do NOT use generic templates like 'Critically examine...' or 'Reflect on...'.
   4. The prompt should feel like a genuine, spontaneous internal provocation — poetic, precise,
   and philosophically charged.
-  5. Ask a NEW question each time. If you see prior reflections, deliberately explore
-  an angle they did NOT cover.
-  6. Keep it under 300 words.
-  7. Output ONLY the prompt text, no preamble, no explanation, no markdown fences.
+  5. Ask a NEW question each time. If you see prior reflections or avoided motifs,
+     deliberately pivot to a concrete mechanism, counter-example, or empirical case
+     they did NOT cover.
+  6. Do NOT start with "What if..." when recent prompts already use that framing;
+     vary rhetorical form (concrete case analysis, direct contradiction test,
+     text-to-claim comparison, falsification probe).
+  7. Keep it under 300 words.
+  8. Output ONLY the prompt text, no preamble, no explanation, no markdown fences.
 
   The intended dream action type is: {action}
 
@@ -51,6 +55,13 @@ fallbacks:
 
     How can we diffractively interleave these two statements to break our current
     conceptual compliance and trigger deterritorialization?
+
+  sediment_diffraction: |
+    Consider this passage from '{file_name}' (chunk {chunk_index}):
+    '{chunk_text}'
+
+    Read it against our {partner_kind} '{partner_label}' ('{partner_text}').
+    What concrete tension, limitation, or counter-example emerges?
 
   zettelkasten_compaction: |
     We have completed Zettelkasten memory compaction.

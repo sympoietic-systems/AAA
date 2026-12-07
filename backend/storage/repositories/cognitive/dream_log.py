@@ -41,3 +41,30 @@ class DreamLogRepository(BaseRepository):
             (limit,),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    @with_connection
+    def get_recent_actions(self, limit: int = 20) -> list[dict]:
+        """Return recent dream_log action entries ordered newest-first."""
+        conn = self._conn()
+        rows = conn.execute(
+            """SELECT id, conversation_id, action, prompt_msg_id, response_msg_id, timestamp
+               FROM dream_log
+               ORDER BY id DESC
+               LIMIT ?""",
+            (limit,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    @with_connection
+    def get_latest_by_action(self, action: str) -> dict | None:
+        """Return the most recent dream_log entry for a specific action."""
+        conn = self._conn()
+        row = conn.execute(
+            """SELECT id, conversation_id, action, prompt_msg_id, response_msg_id, timestamp
+               FROM dream_log
+               WHERE action = ?
+               ORDER BY id DESC
+               LIMIT 1""",
+            (action,),
+        ).fetchone()
+        return dict(row) if row else None
